@@ -6,7 +6,7 @@ Run in Linux/WSL from the feed root:
 python3 -m unittest discover -s openmptcprouter/tests -v
 ```
 
-The suite currently contains 23 cases:
+The API-path suites contain 23 cases:
 
 - 19 source/fixture cases: real shared shell helper and init/tracker functions,
   Bash and Dash, separate mock-curl processes, actual concurrent selection and
@@ -41,3 +41,11 @@ timeout or invalid reply after possible delivery yields an explicit uncertain
 result. Caller IP loops must preserve that result, reconcile remote state and
 avoid automatically repeating the operation. This is a bounded client retry
 policy, not a server-side exactly-once/idempotency guarantee.
+
+`test_lan_sync.py` adds 15 LAN synchronization cases. It executes the actual
+`_get_lan_ip` and `_set_lan_ip` functions with Bash and Dash against isolated
+UCI/API fixtures. It covers CIDR addresses with retained or absent masks,
+legacy separate masks, multiple addresses/interfaces, exact LAN-zone membership,
+IPv6 exclusion and changed/unchanged API payloads. A CIDR value such as
+`10.1.1.1/23` must never become `10.1.1.1/23/255.255.254.0`. Its normalized
+network is `10.1.0.0/23`, covering both third-octet values 0 and 1.

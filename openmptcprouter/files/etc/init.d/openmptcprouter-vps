@@ -1740,22 +1740,36 @@ _set_wan_ip() {
 }
 
 _get_lan_ip() {
-	local intf=$1
-	if [ "$(uci -q get firewall.zone_lan.network | grep $intf)" != "" ]; then
-		lanip="$(uci -q get network.${intf}.ipaddr)/$(uci -q get network.${intf}.netmask)"
-		if [ "$lanip" != "/" ]; then
-			if [ -z "$lanips" ]; then
-				lanips='"'${lanip}'"'
-			else
-				# comma-separated so the /lan JSON array stays valid with
-				# more than one lan-zone interface, and so the comparison in
-				# _set_lan_ip matches jsonfilter's '"a", "b"' rendering of
-				# the stored list (issue 4361: the old '" "' concatenation
-				# made every POST /lan fail with 422 on multi-LAN setups)
-				lanips=$lanips', "'${lanip}'"'
-			fi
+	local intf="$1" address netmask lanip
+	case " $(uci -q get firewall.zone_lan.network) " in
+		*" $intf "*) ;;
+		*) return ;;
+	esac
+	netmask="$(uci -q get network.${intf}.netmask)"
+	for address in $(uci -q get network.${intf}.ipaddr); do
+		case "$address" in
+			*:*|*[!0-9./]*) continue ;;
+			*/*)
+				# LuCI can store ipaddr as CIDR while retaining netmask.
+				# A second suffix makes /lan reject the complete update.
+				lanip="$address"
+				;;
+			*)
+				[ -n "$netmask" ] || continue
+				lanip="$address/$netmask"
+				;;
+		esac
+		if [ -z "$lanips" ]; then
+			lanips='"'${lanip}'"'
+		else
+			# comma-separated so the /lan JSON array stays valid with
+			# more than one lan-zone interface, and so the comparison in
+			# _set_lan_ip matches jsonfilter's '"a", "b"' rendering of
+			# the stored list (issue 4361: the old '" "' concatenation
+			# made every POST /lan fail with 422 on multi-LAN setups)
+			lanips=$lanips', "'${lanip}'"'
 		fi
-	fi
+	done
 }
 
 _set_lan_ip() {
