@@ -421,7 +421,7 @@ _set_server_default_route_common() {
 		_omr_get_multipath_config_var multipath_config_route "$OMR_TRACKER_INTERFACE"
 
 		if [ -n "$serverip" ] && [ -n "$gateway_var" ] && [ -n "$OMR_TRACKER_DEVICE" ] && [ "$multipath_config_route" != "off" ]; then
-			local existing_route=$($ip_cmd route show "$serverip" 2>/dev/null | grep "via ${gateway_var}" | grep "dev ${OMR_TRACKER_DEVICE}")
+			local existing_route=$($ip_cmd route show "$serverip" metric 1 2>/dev/null | grep "via ${gateway_var}" | grep "dev ${OMR_TRACKER_DEVICE}")
 			if [ -z "$existing_route" ]; then
 				[ "$debug" = "true" ] && _log "Set server $server ($serverip) default route via $gateway_var"
 				$ip_cmd route replace $serverip via $gateway_var dev $OMR_TRACKER_DEVICE metric 1 $initcwrwnd >/dev/null 2>&1
@@ -803,7 +803,7 @@ _set_server_route_common() {
 		_omr_uci_get_var interface_current_config "openmptcprouter.${OMR_TRACKER_INTERFACE}.state" "up"
 
 		if [ -n "$serverip" ] && [ -n "$OMR_TRACKER_DEVICE" ] && [ -n "$gateway_var" ] && [ "$multipath_config_route" != "off" ] && [ "$interface_current_config" = "up" ] && [ "$interface_up" = "true" ]; then
-			local existing_route=$($ip_cmd route show "$serverip" 2>/dev/null | grep "via ${gateway_var}" | grep "dev ${OMR_TRACKER_DEVICE}")
+			local existing_route=$($ip_cmd route show "$serverip" metric "$metric" 2>/dev/null | grep "via ${gateway_var}" | grep "dev ${OMR_TRACKER_DEVICE}")
 			if [ -z "$existing_route" ]; then
 				[ "$debug" = "true" ] && _log "Set server $server ($serverip) route via $gateway_var metric $metric"
 				$ip_cmd route replace "$serverip" via "$gateway_var" dev "$OMR_TRACKER_DEVICE" metric "$metric" $initcwrwnd >/dev/null 2>&1
@@ -988,9 +988,15 @@ disable_pihole() {
 }
 
 dns_flush() {
-	_log "DNS flush"
-	unbound-control flush-negative >/dev/null 2>&1
-	unbound-control flush-bogus >/dev/null 2>&1
+	pidof unbound >/dev/null 2>&1 || return 0
+	[ "$(uci -q get unbound.ub_main.unbound_control)" != "0" ] || return 0
+	# Negative answers and upstream timeouts survive a WAN transition.
+	if ! unbound-control flush_negative >/dev/null 2>&1 ||
+	   ! unbound-control flush_bogus >/dev/null 2>&1 ||
+	   ! unbound-control flush_infra all >/dev/null 2>&1; then
+		_log "DNS flush failed: unbound-control could not flush the resolver cache"
+	fi
+	return 0
 }
 
 set_vpn_balancing_routes() {

@@ -47,7 +47,7 @@ class RejoinTests(unittest.TestCase):
    guard=d/'guard';guard.write_text('#!/bin/sh\nexit '+('0' if (extra or {}).get('GUARD')=='1' else '1')+'\n');guard.chmod(0o700)
    body=source.read_text().replace('/usr/libexec/omr-profiles/guard',str(guard))
    script=d/'test.sh';script.write_text('_log() { :; }\n'+body);script.chmod(0o700)
-   env=dict(os.environ,PATH=str(b)+':'+os.environ['PATH'],TRACE=str(trace),STATE=str(state),ACTION='ifup',INTERFACE='wan1',DEVICE='eth1',OMR_TRACKER_DEVICE='eth1',OMR_TRACKER_INTERFACE='wan1',OMR_TRACKER_STATUS='OK',OMR_TRACKER_PREV_STATUS='OK')
+   env=dict(os.environ,PATH=str(b)+':'+os.environ['PATH'],TRACE=str(trace),STATE=str(state),OMR_MQVPN_STATE_DIR=str(d/'mqvpn-runtime'),ACTION='ifup',INTERFACE='wan1',DEVICE='eth1',OMR_TRACKER_DEVICE='eth1',OMR_TRACKER_INTERFACE='wan1',OMR_TRACKER_STATUS='OK',OMR_TRACKER_PREV_STATUS='OK')
    env.update(extra or {})
    p=subprocess.run(['dash',str(script),*args],env=env,capture_output=True,text=True,timeout=5)
    calls=[json.loads(x) for x in trace.read_text().splitlines()] if trace.exists() else []

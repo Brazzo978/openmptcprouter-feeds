@@ -30,15 +30,20 @@ fi
 if [ -z "$OMR_TRACKER_DEVICE" ] || [ -z "$OMR_TRACKER_INTERFACE" ]; then
 	exit 0
 fi
+case "$OMR_TRACKER_DEVICE" in *[!a-zA-Z0-9_.:-]*) exit 0;; esac
+[ "$OMR_TRACKER_STATUS" != "ERROR" ] || exit 0
 
 # Don't manage VPN interfaces
 if [ "$(uci -q get openmptcprouter.$OMR_TRACKER_INTERFACE.vpn)" = "1" ]; then
 	exit 0
 fi
 
-if [ "$(pgrep -f mqvpn)" = "" ]; then
-	exit 0
-fi
+# The process start time distinguishes a new daemon even if a PID is reused.
+set -- $(pidof mqvpn 2>/dev/null)
+mqvpn_pid="$1"
+[ -n "$mqvpn_pid" ] || exit 0
+mqvpn_start="$(awk '{print $22}' "/proc/$mqvpn_pid/stat" 2>/dev/null)"
+[ -n "$mqvpn_start" ] || exit 0
 
 multipath_config=$(uci -q get "openmptcprouter.$OMR_TRACKER_INTERFACE.multipath")
 [ -z "$multipath_config" ] && multipath_config=$(uci -q get "network.$OMR_TRACKER_INTERFACE.multipath" || echo "off")
@@ -92,17 +97,22 @@ for section in $(uci -q show network 2>/dev/null | sed -n "s/^network\.\([^.=]*\
 	mask=$((mask | (1 << val)))
 done
 
-# network.<iface>.mqvpn_dscp_mask mirrors the mask last applied to this
-# path -- same "re-apply on re-add even if unchanged" reasoning as
-# 006-mqvpn-weight's network.<iface>.weight cache.
-current_mask="$(uci -q get "network.$OMR_TRACKER_INTERFACE.mqvpn_dscp_mask")"
-[ -z "$current_mask" ] && current_mask=0
+# This is runtime state, not network configuration. The CLI changes the
+# generation on each successful add/remove; daemon identity covers restarts.
+# Capture the generation before the API call, so a concurrent recreation
+# makes even a late cache write stale on the next tracker cycle.
+state_dir="${OMR_MQVPN_STATE_DIR:-/var/run/omr-mqvpn-path}"
+umask 077
+mkdir -p "$state_dir" || exit 0
+generation="$(cat "$state_dir/$OMR_TRACKER_DEVICE.generation" 2>/dev/null)"
+desired="$mqvpn_pid:$mqvpn_start:$generation:$mask"
+current="$(cat "$state_dir/$OMR_TRACKER_DEVICE.dscp" 2>/dev/null)"
 
-if [ "$mask" != "$current_mask" ]; then
+if [ "$desired" != "$current" ]; then
 	_log "mqvpn: set DSCP mask $OMR_TRACKER_DEVICE ($OMR_TRACKER_INTERFACE) -> $mask"
 	if mqvpn-path dscp "$OMR_TRACKER_DEVICE" "$mask" >/dev/null 2>&1; then
-		uci -q set "network.$OMR_TRACKER_INTERFACE.mqvpn_dscp_mask=$mask"
-		[ -n "$(uci -q changes network)" ] && uci -q commit network
+		tmp="$(mktemp "$state_dir/dscp.XXXXXX")" || exit 0
+		printf '%s\n' "$desired" > "$tmp" && mv -f "$tmp" "$state_dir/$OMR_TRACKER_DEVICE.dscp" || rm -f "$tmp"
 	else
 		_log "mqvpn: failed to set DSCP mask $OMR_TRACKER_DEVICE ($OMR_TRACKER_INTERFACE) -> $mask"
 	fi

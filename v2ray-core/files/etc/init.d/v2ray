@@ -2248,6 +2248,22 @@ start_instance() {
 	procd_close_instance
 }
 
+# A firewall restart destroys dnsmasq-fed nft set elements. Clear the DNS
+# cache only when such sets are configured, so new answers refill them.
+_proxy_fw4_restart() {
+	fw4 -q restart || return $?
+	if [ -x /etc/init.d/dnsmasq ] && uci -q show dhcp 2>/dev/null | awk -F= '
+		/^dhcp\.[^.=]+=ipset$/ { s[substr($1, 6)] = 1; next }
+		/^dhcp\.[^.=]+\.domain=/ {
+			k = substr($1, 6); sub(/\..*$/, "", k)
+			if (k in s && $2 != "" && $2 != "\047\047") found = 1
+		}
+		END { exit !found }'; then
+		/etc/init.d/dnsmasq reload >/dev/null 2>&1 || logger -t "$NAME" "Failed to reload dnsmasq after firewall restart"
+	fi
+	return 0
+}
+
 rules_exist() {
 	#[ -n "$(iptables -w -t nat -L -n 2>/dev/null | grep v2r_)" ] && return 0
 	if [ -f "$v2rrules_nft" ]; then
@@ -2273,7 +2289,7 @@ rules_up() {
 
 	if [ -f "${v2rrules_nft}.down" ]; then
 		mv -f "${v2rrules_nft}.down" "$v2rrules_nft"
-		fw4 -q restart
+		_proxy_fw4_restart || return $?
 		conntrack -F 2>/dev/null || true
 	elif [ ! -f "$v2rrules_nft" ]; then
 		/etc/init.d/v2ray restart &
@@ -2298,7 +2314,7 @@ rules_up() {
 rules_down() {
 	if [ -f "${v2rrules_nft}" ]; then
 		mv -f "$v2rrules_nft" "${v2rrules_nft}.down"
-		fw4 -q restart
+		_proxy_fw4_restart || return $?
 	fi
 }
 

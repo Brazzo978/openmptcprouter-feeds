@@ -242,9 +242,33 @@ if [ -z "$(grep nameserver /etc/resolv.conf)" ]; then
 	echo "nameserver 127.0.0.1" > /etc/resolv.conf
 fi
 
-if [ -z "$(grep unknown-server-time-limit /etc/unbound/unbound_srv.conf)" ]; then
-	echo "unknown-server-time-limit: 2500" > /etc/unbound/unbound_srv.conf
+_unbound_restart=0
+for setting in "unknown-server-time-limit: 2500" "infra-keep-probing: yes"; do
+	if ! grep -Eq "^[[:space:]]*${setting%%:*}:" /etc/unbound/unbound_srv.conf 2>/dev/null; then
+		printf '\n%s\n' "$setting" >> /etc/unbound/unbound_srv.conf && _unbound_restart=1
+	fi
+done
+
+# Level 1 enables local unbound-control on loopback. Run the migration
+# once so an administrator can opt out later without an upgrade undoing it.
+if [ "$(uci -q get unbound.ub_main)" = "unbound" ] &&
+   [ "$(uci -q get openmptcprouter.settings.unbound_control_migrated)" != "1" ]; then
+	case "$(uci -q get unbound.ub_main.unbound_control)" in
+		''|0)
+			uci -q set unbound.ub_main.unbound_control=1 &&
+			uci -q commit unbound && _unbound_restart=1
+			;;
+	esac
+	case "$(uci -q get unbound.ub_main.unbound_control)" in
+		''|0) ;;
+		*)
+			uci -q set openmptcprouter.settings.unbound_control_migrated=1 &&
+			uci -q commit openmptcprouter
+			;;
+	esac
 fi
+[ "$_unbound_restart" = "1" ] && pidof unbound >/dev/null &&
+	/etc/init.d/unbound restart >/dev/null 2>&1
 
 # Seed the IANA KSK-2024 root DS locally. A resolver that missed the RFC 5011
 # hold-down cannot learn the new key through its now-invalid DNSSEC chain.

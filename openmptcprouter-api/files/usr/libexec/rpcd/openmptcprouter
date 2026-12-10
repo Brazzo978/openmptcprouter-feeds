@@ -1073,6 +1073,36 @@ local function set_proxy_disabled(disable)
 	end
 end
 
+local function restore_local_resolver()
+	if ucic:get("openmptcprouter", "settings", "pihole_auto_conf") == "0" then return end
+	local section
+	ucic:foreach("dhcp", "dnsmasq", function(s) section = section or s[".name"] end)
+	if not section then return end
+	local managed = {
+		["10.255.255.1#53"] = true, -- Glorytun TCP
+		["10.255.254.1#53"] = true, -- Glorytun UDP
+		["10.255.252.1#53"] = true, -- OpenVPN
+		["10.255.251.1#53"] = true  -- DSVPN
+	}
+	local gateway = ucic:get("network", "omrvpn", "gateway")
+	if gateway and gateway ~= "" then managed[gateway .. "#53"] = true end
+	local kept, changed, has_local = {}, false, false
+	for _, server in ipairs(uci_get_list("dhcp", section, "server")) do
+		if managed[server] then
+			changed = true
+		else
+			kept[#kept + 1] = server
+			if server == "127.0.0.1#5353" then has_local = true end
+		end
+	end
+	if not changed then return end
+	if not has_local then kept[#kept + 1] = "127.0.0.1#5353" end
+	ucic:set_list("dhcp", section, "server", kept)
+	if ucic:save("dhcp") and ucic:commit("dhcp") then
+		sys.exec("/etc/init.d/dnsmasq reload >/dev/null 2>&1")
+	end
+end
+
 -- Actually stop/start the VPN tunnel (and any active proxy) when every
 -- configured server is disabled/re-enabled, instead of leaving the
 -- "Disable server" wizard option as a config-cleanup no-op (#4334): tears
@@ -1080,6 +1110,7 @@ end
 -- proxy so traffic really fails over to WAN.
 local function set_vps_disabled(disable)
 	local want = disable and "1" or "0"
+	if disable then restore_local_resolver() end
 	if (ucic:get("network","omrvpn","disabled") or "0") == want then return end
 	enable_interface("omrvpn", disable and "0" or "1")
 	if disable then
@@ -2205,12 +2236,16 @@ function interfaces_status()
 	local status_budget = tonumber(integer_string(uci:get("openmptcprouter","settings","status_time_budget") or "15", "15", 0, 300))
 	local status_deadline = os.time() + status_budget
 	local status_checks_skipped = false
-	local function status_budget_left()
-		if os.time() >= status_deadline then
+	local function status_budget_timeout(limit)
+		local left = status_deadline - os.time()
+		if left < 1 then
 			status_checks_skipped = true
-			return false
+			return nil
 		end
-		return true
+		return math.min(tonumber(limit), left)
+	end
+	local function status_budget_left()
+		return status_budget_timeout(status_budget) ~= nil
 	end
 
 	-- The same server names get resolved for every WAN; resolve each
@@ -2361,12 +2396,15 @@ function interfaces_status()
 				end
 				adminport = integer_string(uci:get("openmptcprouter",s[".name"],"port") or "65500", "65500", 1, 65535)
 				local token = uci:get("openmptcprouter",s[".name"],"token") or ""
+				local host = serverip:find(":", 1, true) and "[" .. serverip .. "]" or serverip
+				local probe_url = "https://" .. host .. ":" .. adminport
+				local probe_enabled = mArray.openmptcprouter["service_addr_ip"] ~= "" or
+					mArray.openmptcprouter["service_addr_ip6"] ~= ""
 				if token ~= "" then
+					local t = probe_enabled and status_budget_timeout(timeout)
 					local vpsinfo_json = ""
-					if mArray.openmptcprouter["service_addr_ip"] ~= "" then
-						vpsinfo_json = sys.exec("curl --max-time " .. timeout .. " -s -k -H " .. curl_auth_header(token) .. " " .. shell_quote("https://" .. serverip .. ":" .. adminport .. "/status"))
-					elseif mArray.openmptcprouter["service_addr_ip6"] ~= "" then
-						vpsinfo_json = sys.exec("curl --max-time " .. timeout .. " -s -k -H " .. curl_auth_header(token) .. " " .. shell_quote("https://[" .. serverip .. "]:" .. adminport .. "/status"))
+					if t then
+						vpsinfo_json = sys.exec("curl --max-time " .. t .. " -s -k -H " .. curl_auth_header(token) .. " " .. shell_quote(probe_url .. "/status"))
 					end
 					if vpsinfo_json ~= "" and vpsinfo_json ~= nil then
 						local status, vpsinfo = pcall(function()
@@ -2448,7 +2486,7 @@ function interfaces_status()
 						end
 						mArray.openmptcprouter["proxy_traffic"] = mArray.openmptcprouter["ss_traffic"] + mArray.openmptcprouter["v2ray_traffic"] + mArray.openmptcprouter["xray_traffic"] + mArray.openmptcprouter["ss_go_traffic"]
 						mArray.openmptcprouter["total_traffic"] = mArray.openmptcprouter["proxy_traffic"] + mArray.openmptcprouter["vpn_traffic"]
-					else
+					elseif t then
 						mArray.openmptcprouter["vps_admin"] = false
 						mArray.openmptcprouter["vps_admin_error_msg"] = "No result"
 						uci:set("openmptcprouter",s[".name"],"token_error","1")
@@ -2463,14 +2501,9 @@ function interfaces_status()
 					uci:save("openmptcprouter")
 					uci:commit("openmptcprouter")
 				end
-				if mArray.openmptcprouter["vps_admin"] == false then
-					local vpstest = ""
-					if mArray.openmptcprouter["service_addr_ip"] ~= "" then
-						vpstest = sys.exec("curl --max-time " .. timeout .. " -s -k " .. shell_quote("https://" .. serverip .. ":" .. adminport .. "/"))
-					elseif mArray.openmptcprouter["service_addr_ip6"] ~= "" then
-						vpstest = sys.exec("curl --max-time " .. timeout .. " -s -k " .. shell_quote("https://[" .. serverip .. "]:" .. adminport .. "/"))
-					end
-					if vpstest == "" then
+				if probe_enabled and mArray.openmptcprouter["vps_admin"] == false then
+					local t = status_budget_timeout(timeout)
+					if t and sys.exec("curl --max-time " .. t .. " -s -k " .. shell_quote(probe_url .. "/")) == "" then
 						mArray.openmptcprouter["vps_admin_error_msg"] = mArray.openmptcprouter["vps_admin_error_msg"] .. " - No API script answer"
 					end
 				end

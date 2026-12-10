@@ -20,6 +20,20 @@ _api() {
 	echo "$1" | nc -w 2 "$MQVPN_API_HOST" "$MQVPN_API_PORT" 2>/dev/null
 }
 
+# Each successful path lifecycle operation changes this runtime generation.
+# A tracker may be applying a label concurrently: storing the generation it
+# observed ensures that a late cache write cannot hide a subsequent recreation.
+_path_changed() {
+	local dir="${OMR_MQVPN_STATE_DIR:-/var/run/omr-mqvpn-path}" tmp
+	umask 077
+	mkdir -p "$dir" || return 1
+	tmp="$(mktemp "$dir/generation.XXXXXX")" || return 1
+	printf '%s\n' "$tmp" > "$tmp" && mv -f "$tmp" "$dir/$iface.generation" || {
+		rm -f "$tmp" "$dir/$iface.dscp"
+		return 1
+	}
+}
+
 _usage() {
 	echo "Usage: $0 list"
 	echo "       $0 add <iface> [backup]"
@@ -52,6 +66,7 @@ case "$cmd" in
 			result=$(_api "{\"cmd\":\"add_path\",\"iface\":\"$iface\"}")
 		fi
 		[ "$(printf '%s' "$result" | jsonfilter -e '@.ok' 2>/dev/null)" = true ] || { echo "Unable to add path: $iface" >&2; exit 1; }
+		_path_changed || logger -t mqvpn-path "Unable to invalidate DSCP state for $iface"
 		echo "Added path: $iface${3:+ (backup)}"
 		;;
 	remove)
@@ -59,6 +74,7 @@ case "$cmd" in
 		case "$iface" in *[!a-zA-Z0-9_.:-]*) _usage;; esac
 		result=$(_api "{\"cmd\":\"remove_path\",\"iface\":\"$iface\"}")
 		[ "$(printf '%s' "$result" | jsonfilter -e '@.ok' 2>/dev/null)" = true ] || { echo "Unable to remove path: $iface" >&2; exit 1; }
+		_path_changed || logger -t mqvpn-path "Unable to invalidate DSCP state for $iface"
 		echo "Removed path: $iface"
 		;;
 	weight)
