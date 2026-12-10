@@ -3360,7 +3360,7 @@ local function traffic_flow()
 			name = name, device = device, role = role, up = up,
 			rx = device ~= "" and tonumber(setting(path .. "/statistics/rx_bytes")) or nil,
 			tx = device ~= "" and tonumber(setting(path .. "/statistics/tx_bytes")) or nil,
-			rtt = tonumber(state:get("openmptcprouter", name, "latency"))
+			rtt = tonumber((state:get("openmptcprouter", name, "latency")))
 		}
 	end)
 	table.sort(links, function(a, b)
