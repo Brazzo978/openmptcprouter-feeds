@@ -267,6 +267,19 @@ if [ "$(uci -q get unbound.ub_main)" = "unbound" ] &&
 			;;
 	esac
 fi
+# Older trackers could replace the explicit IPv4 mode with mixed/default.
+# Restore IPv4 for an OMR IPv6 opt-out without changing a manually managed
+# Unbound instance. Route flaps no longer rewrite this setting.
+if [ "$(uci -q get openmptcprouter.settings.disable_ipv6)" = "1" ] &&
+   [ "$(uci -q get unbound.ub_main)" = "unbound" ] &&
+   [ "$(uci -q get unbound.ub_main.manual_conf)" != "1" ]; then
+	case "$(uci -q get unbound.ub_main.protocol)" in
+		''|default|mixed)
+			uci -q set unbound.ub_main.protocol=ip4_only &&
+			uci -q commit unbound && _unbound_restart=1
+			;;
+	esac
+fi
 [ "$_unbound_restart" = "1" ] && pidof unbound >/dev/null &&
 	/etc/init.d/unbound restart >/dev/null 2>&1
 

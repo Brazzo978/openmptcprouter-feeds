@@ -10,6 +10,8 @@ ROOT = Path(__file__).resolve().parents[2]
 TRACKER = ROOT / "omr-tracker/files/usr/share/omr/lib/common-post-tracking.sh"
 SQM = ROOT / "sqm-autorate/files/etc/init.d/sqm-autorate"
 TEMPLATE = ROOT / "sqm-autorate/files/usr/share/sqm-autorate/config_template.sh"
+INITIALIZE = TRACKER.parents[1] / "post-tracking.d/001-initialize"
+DNS_DEFAULTS = ROOT / "openmptcprouter/files/etc/uci-defaults/1940-omr-dns"
 
 
 def shell_function(file, name):
@@ -74,6 +76,55 @@ _log() { echo "$*"; }
                              ["flush_negative", "flush_bogus", "flush_infra all"])
             run_shell(setup + function + "\nRUNNING=1 CONTROL=0 dns_flush\nRUNNING=0 CONTROL=1 dns_flush", env)
             self.assertEqual(len(log.read_text().splitlines()), 3)
+
+    def test_tracker_does_not_change_resolver_protocol_after_route_changes(self):
+        setup = """
+OMR_TRACKER_INTERFACE=wan1 OMR_TRACKER_DEVICE=eth1 OMR_TRACKER_DEVICE_IP=192.0.2.2
+uci() {
+    case "$2:$3" in
+      get:network.wan1.metric) echo 1;;
+      set:unbound.*|commit:unbound) echo changing-resolver-unexpectedly;;
+      show:unbound) echo unbound;;
+    esac
+}
+ip() {
+    if [ "$1" = route ]; then echo '192.0.2.0/24 dev eth1'; fi
+    if [ "$1" = -6 ]; then echo '2001:db8:1::/64 dev eth1'; fi
+}
+omr_state_get() { echo 1; }
+omr_state_set() { :; }
+omr_state_migrate() { :; }
+"""
+        source = "\n".join(line for line in INITIALIZE.read_text().splitlines() if not line.startswith(". "))
+        self.assertEqual(run_shell(setup + source + "\necho complete"), "complete\n")
+
+    def test_upgrade_restores_only_the_managed_ipv4_resolver(self):
+        source = DNS_DEFAULTS.read_text().split("# Older trackers", 1)[1]
+        source = "# Older trackers" + source.split('[ "$_unbound_restart" = "1" ] && pidof', 1)[0]
+        setup = """
+_unbound_restart=0
+uci() {
+    case "$2:$3" in
+      get:openmptcprouter.settings.disable_ipv6) echo "$OMR_DISABLE_IPV6";;
+      get:unbound.ub_main) echo unbound;;
+      get:unbound.ub_main.manual_conf) echo "$UNBOUND_MANUAL";;
+      get:unbound.ub_main.protocol) echo "$UNBOUND_PROTOCOL";;
+      set:unbound.ub_main.protocol=ip4_only) echo set-ipv4;;
+      commit:unbound) echo commit;;
+    esac
+}
+"""
+        for ipv6_disabled, manual, protocol, expected in (
+            ("1", "0", "mixed", "set-ipv4\ncommit\n1\n"),
+            ("1", "0", "default", "set-ipv4\ncommit\n1\n"),
+            ("1", "0", "ip4_only", "0\n"),
+            ("1", "1", "mixed", "0\n"),
+            ("0", "0", "mixed", "0\n"),
+        ):
+            with self.subTest(ipv6_disabled=ipv6_disabled, manual=manual, protocol=protocol):
+                env = dict(os.environ, OMR_DISABLE_IPV6=ipv6_disabled,
+                           UNBOUND_MANUAL=manual, UNBOUND_PROTOCOL=protocol)
+                self.assertEqual(run_shell(setup + source + 'echo "$_unbound_restart"', env), expected)
 
     @unittest.skipUnless(os.environ.get("OMR_TEST_NETNS") == "1", "requires isolated network namespace")
     def test_tracker_installs_routes_at_its_own_metric_even_when_mqvpn_pins_the_server(self):

@@ -32,23 +32,3 @@ if [ -n "$OMR_TRACKER_INTERFACE" ] && [ -n "$OMR_TRACKER_DEVICE" ] && [ "$OMR_TR
 		exit 0
 	fi
 fi
-
-# Force unbound DNS resolution on IPv4 if n IPv6 set
-# The minute-rate unbound_lc timestamp lives in uci state (tmpfs): committed
-# to /etc/config it was a flash write every 60 s (see omr-state.sh)
-_unbound_lc=$(omr_state_get openmptcprouter.settings.unbound_lc)
-[ -z "$_unbound_lc" ] && _unbound_lc=$(uci -q get openmptcprouter.settings.unbound_lc)
-_unbound_now=$(date +%s)
-if [ -n "$(uci -q show unbound)" ] && { [ -z "$_unbound_lc" ] || [ $((_unbound_now - _unbound_lc)) -gt 60 ]; }; then
-	omr_state_migrate openmptcprouter settings unbound_lc
-	omr_state_set openmptcprouter settings unbound_lc "$_unbound_now"
-	if [ -n "$(ip -6 r show scope global)" ]; then
-		uci -q set unbound.ub_main.protocol='mixed'
-	else
-		uci -q set unbound.ub_main.protocol='default'
-	fi
-	[ -n "$(uci -q changes unbound)" ] && {
-		uci -q commit unbound
-		/etc/init.d/unbound reload
-	}
-fi
