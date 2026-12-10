@@ -1,0 +1,27 @@
+.omr-flow-metrics { display: flex; flex-wrap: wrap; gap: .45rem 1rem; margin: .7rem 0; }
+.omr-flow-chart { margin: 1rem 0; padding: .8rem; border: 1px solid var(--border-color, #d0d5da); border-radius: .4rem; }
+.omr-flow-chart h3 { margin: 0 0 .45rem; }
+.omr-flow-chart p { margin: .3rem 0 0; }
+.omr-flow-diagram { display: grid; grid-template-columns: minmax(3.2rem, auto) minmax(0, 1fr) minmax(3.2rem, auto); align-items: center; gap: .35rem; }
+.omr-flow-endpoint { text-align: center; font-size: .85rem; }
+.omr-flow-endpoint::before { content: ''; display: block; width: 1.7rem; height: 1.7rem; margin: 0 auto .25rem; background: currentColor; mask-position: center; mask-repeat: no-repeat; mask-size: contain; }
+.omr-flow-router::before { mask-image: url('flow-icons/router.svg'); }
+.omr-flow-cloud::before { mask-image: url('flow-icons/cloud.svg'); }
+.omr-flow-lane { color: inherit; margin: .25rem 0; font-size: .78rem; opacity: .58; }
+.omr-flow-lane.is-active { opacity: 1; }
+.omr-flow-track { position: relative; height: 1.45rem; overflow: hidden; }
+.omr-flow-track::before { content: ''; position: absolute; top: 50%; left: 0; right: 0; border-top: 1px dashed currentColor; opacity: .5; }
+.omr-flow-lane.is-active .omr-flow-track::before { border-top-style: solid; }
+.omr-flow-packet { position: absolute; left: 0; top: .05rem; width: 1.35rem; height: 1.35rem; border-radius: .75rem; background: #245c8d; color: white; text-align: center; line-height: 1.35rem; font-size: .75rem; font-weight: 600; animation: omr-flow-move 5.2s linear infinite; }
+.omr-flow-lane[data-color='1'] .omr-flow-packet { background: #8d4013; }
+.omr-flow-lane[data-color='2'] .omr-flow-packet { background: #236449; }
+.omr-flow-lane[data-color='3'] .omr-flow-packet { background: #694290; }
+.omr-flow.is-paused .omr-flow-packet { animation-play-state: paused; }
+@keyframes omr-flow-move { to { left: calc(100% - 1.35rem); } }
+@media (max-width: 430px) {
+	.omr-flow-packet:nth-of-type(even) { display: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+	.omr-flow-packet { animation: none; left: calc(50% - .675rem); }
+	.omr-flow-packet:not(:first-of-type) { display: none; }
+}

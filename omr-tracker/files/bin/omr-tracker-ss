@@ -254,8 +254,8 @@ while true; do
 			[ -n "$script_alert_up" ] && eval $script_alert_up
 			_get_ip
 		}
-		nft_ruleset="$(nft list ruleset 2>/dev/null)"
-		if ! printf '%s\n' "$nft_ruleset" | grep -q 'goto ss_rules_forward_tcp'; then
+		if { [ "$type" = "rust" ] && ! /etc/init.d/shadowsocks-rust rules_exist >/dev/null 2>&1; } ||
+		   { [ "$type" = "libev" ] && ! nft -t list table inet fw4 2>/dev/null | grep -q 'goto ss_rules_forward_tcp'; }; then
 			if [ "$type" = "libev" ] && [ "$(uci -q get shadowsocks-libev.ss_rules.disabled)" != "1" ] && [ "$(uci -q get shadowsocks-libev.${server}.key)" != "" ] && [ "$(uci -q get shadowsocks-libev.${server}.server)" != "" ] && [ "$(uci -q get shadowsocks-libev.${server}.disabled)" != "1" ]; then
 				_log "Reload Shadowsocks rules"
 				/etc/init.d/shadowsocks-libev rules_up 2> /dev/null

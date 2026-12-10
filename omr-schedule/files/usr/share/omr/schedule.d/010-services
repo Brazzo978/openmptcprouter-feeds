@@ -260,16 +260,39 @@ if [ -n "$(printf '%s\n' "$_omr_snapshot" | awk -F= '/password/ { gsub("\047",""
 fi
 
 
-if [ -f /etc/init.d/unbound ] && [ "$(uci -q get unbound.@unbound[0].enabled)" = "1" ] && [ -n "$(uci -q get dhcp.@dnsmasq[0].server | grep 127.0.0.1#5353)" ]; then
-	if [ "$(pgrep -f unbound)" = "" ]; then
+
+_unbound_failures_file=/tmp/omr-unbound-local-failures
+if [ -f /etc/init.d/unbound ] && [ "$(uci -q get unbound.@unbound[0].enabled)" = "1" ] && [ -n "$(uci -q get dhcp.@dnsmasq[0].server | grep -F '127.0.0.1#5353')" ]; then
+	if ! pidof unbound >/dev/null 2>&1; then
+		rm -f "$_unbound_failures_file"
 		_log "Can't find unbound, restart it..."
 		/etc/init.d/unbound restart >/dev/null 2>&1
 		sleep 5
-	elif [ "$(uci -q get openmptcprouter.settings.external_check)" != "0" ] && [ "$(uci -q get unbound.ub_main.listen_port)" = "5353" ] && [ -n "$(dig +timeout=4 +tries=2 openmptcprouter.com -p 5353 | grep 'ANSWER: 0')" ]; then
-		_log "Can't resolve via unbound, restart it..."
-		/etc/init.d/unbound restart >/dev/null 2>&1
-		sleep 5
+	elif [ "$(uci -q get openmptcprouter.settings.external_check)" != "0" ] && [ "$(uci -q get unbound.ub_main.listen_port)" = "5353" ] && command -v dig >/dev/null; then
+		# localhost. is served locally by Unbound. A reply proves the listener
+		# is alive; an upstream lookup failure must not discard the DNS cache.
+		_unbound_probe_rc=0
+		dig -r @127.0.0.1 -p 5353 localhost. A +time=2 +tries=1 >/dev/null 2>&1 || _unbound_probe_rc=$?
+		case "$_unbound_probe_rc" in
+			9)
+				_unbound_failures="$(cat "$_unbound_failures_file" 2>/dev/null)"
+				case "$_unbound_failures" in 1|2) ;; *) _unbound_failures=0 ;; esac
+				_unbound_failures=$((_unbound_failures + 1))
+				if [ "$_unbound_failures" -ge 3 ]; then
+					rm -f "$_unbound_failures_file"
+					_log "Unbound did not answer three consecutive local DNS probes, restarting"
+					/etc/init.d/unbound restart >/dev/null 2>&1
+					sleep 5
+				else
+					printf '%s\n' "$_unbound_failures" > "$_unbound_failures_file"
+				fi ;;
+			*) rm -f "$_unbound_failures_file" ;;
+		esac
+	else
+		rm -f "$_unbound_failures_file"
 	fi
+else
+	rm -f "$_unbound_failures_file"
 fi
 
 if [ -f /etc/init.d/unbound ] && [ "$(uci -q get unbound.@unbound[0].enabled)" = "1" ] && [ "$(uci -q get openmptcprouter.settings.external_check)" != "0" ]; then
@@ -462,30 +485,39 @@ _intf_zone_forwards_to_wan() {
 	done
 	return 1
 }
+_set_scope_member() {
+	local option="$1" member="$2" wanted="$3" present=0 members
+	members="$(uci -q get "$option")"
+	case " $members " in
+		*" $member "*) present=1 ;;
+	esac
+	[ "$wanted" = "$present" ] && return 0
+	if [ "$wanted" = "1" ]; then
+		uci -q add_list "$option=$member"
+	else
+		uci -q del_list "$option=$member"
+	fi
+}
+
 set_lan_ips() {
-	config_get ip4table "$1" ip4table
+	local device proto multipath lan=0 wan=0 proxy=0
 	config_get device "$1" device
 	config_get proto "$1" proto
 	config_get multipath "$1" multipath
 	# No restrict for interfaces with strong name
-	[ -n "$(echo $device | grep -- -)" ] && uci -q set openmptcprouter.settings.restrict_to_lan="0" && uci commit openmptcprouter
-	uci -q del_list shadowsocks-libev.ss_rules.ifnames="$device"
-	uci -q del_list shadowsocks-rust.ss_rules.ifnames="$device"
-	uci -q del_list unbound.ub_main.iface_lan="$1"
-	uci -q del_list unbound.ub_main.iface_wan="$1"
-	uci -q del_list dhcp.@dnsmasq[0].interface="$1"
-	uci -q del_list dhcp.@dnsmasq[0].notinterface="$1"
+	case "$device" in *-*) _scope_unrestrict=1 ;; esac
 	if [ "$multipath" != "on" ] && [ "$multipath" != "master" ] && [ -n "$device" ] && [ -z "$(echo $device | grep @)" ] && ([ "$proto" = "dhcp" ] || [ "$proto" = "static" ]); then
-		if _intf_zone_forwards_to_wan "$1"; then
-			uci -q add_list shadowsocks-libev.ss_rules.ifnames="$device"
-			uci -q add_list shadowsocks-rust.ss_rules.ifnames="$device"
-		fi
-		uci -q add_list unbound.ub_main.iface_lan="$1"
-		uci -q add_list dhcp.@dnsmasq[0].interface="$1"
+		lan=1
+		_intf_zone_forwards_to_wan "$1" && proxy=1
 	elif [ "$multipath" = "on" ] || [ "$multipath" = "master" ]; then
-		uci -q add_list unbound.ub_main.iface_wan="$1"
-		uci -q add_list dhcp.@dnsmasq[0].notinterface="$1"
+		wan=1
 	fi
+	_set_scope_member unbound.ub_main.iface_lan "$1" "$lan"
+	_set_scope_member unbound.ub_main.iface_wan "$1" "$wan"
+	_set_scope_member 'dhcp.@dnsmasq[0].interface' "$1" "$lan"
+	_set_scope_member 'dhcp.@dnsmasq[0].notinterface' "$1" "$wan"
+	# Visit shared devices once, retaining the last interface's decision.
+	[ -n "$device" ] && _scope_devices="$device:$proxy $_scope_devices"
 }
 config_load network
 config_foreach restart_omrtracker interface
@@ -499,7 +531,24 @@ _srv_count=$(echo $_srv_daemons | wc -w)
 		[ "$_srv_pid" != "$_srv_keep" ] && kill "$_srv_pid" 2>/dev/null
 	done
 }
-[ "$(uci -q get openmptcprouter.settings.restrict_to_lan)" = "1" ] && config_foreach set_lan_ips interface
+if [ "$(uci -q get openmptcprouter.settings.restrict_to_lan)" = "1" ]; then
+	_scope_devices=""
+	_scope_seen=" "
+	_scope_unrestrict=0
+	config_foreach set_lan_ips interface
+	for _scope_entry in $_scope_devices; do
+		_scope_device="${_scope_entry%:*}"
+		case "$_scope_seen" in *" $_scope_device "*) continue ;; esac
+		_scope_seen="$_scope_seen$_scope_device "
+		_scope_wanted="${_scope_entry##*:}"
+		_set_scope_member shadowsocks-libev.ss_rules.ifnames "$_scope_device" "$_scope_wanted"
+		_set_scope_member shadowsocks-rust.ss_rules.ifnames "$_scope_device" "$_scope_wanted"
+	done
+	if [ "$_scope_unrestrict" = "1" ]; then
+		uci -q set openmptcprouter.settings.restrict_to_lan=0
+		uci commit openmptcprouter
+	fi
+fi
 [ "$(uci -q get openmptcprouter.settings.restrict_to_lan)" = "0" ] && ([ -n "$(uci -q get shadowsocks-libev.ss_rules.ifnames)" ] || [ -n "$(uci -q get shadowsocks-rust.ss_rules.ifnames)" ]) && {
 	uci -q batch <<-EOF
 		delete shadowsocks-libev.ss_rules.ifnames

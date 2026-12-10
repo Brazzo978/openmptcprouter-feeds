@@ -332,10 +332,12 @@ ss_rules() {
 
 rules_up() {
 	if [ -f "${ssrules_nft}.down" ]; then
-		mv -f "${ssrules_nft}.down" "$ssrules_nft"
+		mv -f "${ssrules_nft}.down" "$ssrules_nft" || return 1
 		fw4 -q reload
 	elif [ ! -f "$ssrules_nft" ]; then
 		ss_rules
+	elif ! rules_exist; then
+		fw4 -q reload
 	fi
 }
 
@@ -347,11 +349,19 @@ rules_down() {
 }
 
 rules_exist() {
-	if [ -f "$ssrules_nft" ]; then
-		exit 0
-	else
-		exit 1
-	fi
+	local proto found=0
+	[ -s "$ssrules_nft" ] || return 1
+	for proto in tcp udp; do
+		grep -q "^chain ss_rules_pre_${proto} {" "$ssrules_nft" || continue
+		nft list chain inet fw4 "ss_rules_pre_${proto}" 2>/dev/null |
+			grep -q "goto ss_rules_pre_src_${proto}" || return 1
+		nft list chain inet fw4 "ss_rules_dst_${proto}" 2>/dev/null |
+			grep -q "goto ss_rules_forward_${proto}" || return 1
+		nft list chain inet fw4 "ss_rules_forward_${proto}" 2>/dev/null |
+			grep -Eq 'redirect to |tproxy to |meta mark set 0x0*9988' || return 1
+		found=1
+	done
+	[ "$found" = 1 ]
 }
 
 rules_reset() {

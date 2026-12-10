@@ -43,6 +43,17 @@
 	    "acl": ["luci-app-openmptcprouter"]
 	}
     },
+    "admin/system/openmptcprouter/traffic-flow": {
+	"title": "Traffic flow",
+	"order": 4,
+	"action": {
+	    "type": "view",
+	    "path": "openmptcprouter/traffic-flow"
+	},
+	"depends": {
+	    "acl": ["luci-app-openmptcprouter-status"]
+	}
+    },
     "admin/system/openmptcprouter/logs": {
 	"title": "Diagnostic logs",
 	"order": 5,

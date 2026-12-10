@@ -3336,6 +3336,60 @@ function interfaces_only_status()
 end
 
 
+local function traffic_flow()
+	local dump = require("luci.util").ubus("network.interface", "dump", {}) or {}
+	local state = require("uci").cursor("/etc/config", "/var/state")
+	local interfaces, links, seen = {}, {}, {}
+	local function setting(path)
+		return (fs.readfile(path) or ""):match("^%s*(%S+)")
+	end
+	for _, interface in ipairs(dump.interface or {}) do
+		if interface.interface then interfaces[interface.interface] = interface end
+	end
+	ucic:foreach("network", "interface", function(section)
+		local role = section.multipath
+		if role ~= "master" and role ~= "on" and role ~= "backup" and role ~= "handover" then return end
+		local name = section[".name"]
+		if name == "omrvpn" or section.vpn == "1" then return end
+		local interface = interfaces[name] or {}
+		local device = interface.l3_device or interface.device or section.device or ""
+		if type(device) ~= "string" or not device:match("^[%w_.:%-]+$") then device = "" end
+		local path = "/sys/class/net/" .. device
+		local up = interface.up == true and (device == "" or setting(path .. "/carrier") ~= "0")
+		links[#links + 1] = {
+			name = name, device = device, role = role, up = up,
+			rx = device ~= "" and tonumber(setting(path .. "/statistics/rx_bytes")) or nil,
+			tx = device ~= "" and tonumber(setting(path .. "/statistics/tx_bytes")) or nil,
+			rtt = tonumber(state:get("openmptcprouter", name, "latency"))
+		}
+	end)
+	table.sort(links, function(a, b)
+		if a.up ~= b.up then return a.up end
+		if (a.role == "master") ~= (b.role == "master") then return a.role == "master" end
+		return a.name < b.name
+	end)
+	local wans = {}
+	for _, link in ipairs(links) do
+		local key = link.device ~= "" and link.device or link.name
+		if not seen[key] then
+			seen[key] = true
+			wans[#wans + 1] = link
+		end
+	end
+	local vpn = ucic:get("openmptcprouter", "settings", "vpn")
+	local tunnel = interfaces.omrvpn
+	return {
+		vpn = vpn, tunnel_up = tunnel and tunnel.up == true and state:get("openmptcprouter", "omr", "vpn") ~= "down" or false,
+		proxy = ucic:get("openmptcprouter", "settings", "proxy"),
+		mptcp_enabled = setting("/proc/sys/net/mptcp/enabled") == "1",
+		mptcp_scheduler = setting("/proc/sys/net/mptcp/scheduler") or ucic:get("network", "globals", "mptcp_scheduler"),
+		tcp_cc = setting("/proc/sys/net/ipv4/tcp_congestion_control"),
+		mqvpn_scheduler = ucic:get("mqvpn", "multipath", "scheduler"),
+		mqvpn_cc = ucic:get("mqvpn", "multipath", "cc"),
+		wans = wans
+	}
+end
+
 local diagnostic = dofile("/usr/share/omr/diagnostic.lua")
 
 local methods = {
@@ -3357,6 +3411,9 @@ local methods = {
 	},
 	statusinterfaces = {
 		call = function() return interfaces_only_status() end
+	},
+	traffic_flow = {
+		call = function() return traffic_flow() end
 	},
 	setIPv6 = {
 		args = { disable = 0 },
