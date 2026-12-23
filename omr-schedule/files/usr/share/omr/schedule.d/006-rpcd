@@ -1,0 +1,52 @@
+#!/bin/sh
+# rpcd can remain alive after losing its connection to ubus. Check the
+# registered objects before concluding that LuCI's backend is available.
+
+rpcd_init=/etc/init.d/rpcd
+rpcd_state=/var/run/omr-rpcd-health
+[ -x "$rpcd_init" ] && "$rpcd_init" enabled >/dev/null 2>&1 || exit 0
+
+failures=0
+last_attempt=0
+if [ -r "$rpcd_state" ]; then
+	read -r failures last_attempt < "$rpcd_state"
+fi
+case "$failures" in 1|2) ;; *) failures=0 ;; esac
+case "$last_attempt" in ''|*[!0-9]*) last_attempt=0 ;; esac
+
+rpcd_socket="$(uci -q get 'rpcd.@rpcd[0].socket')"
+if [ -n "$rpcd_socket" ]; then
+	objects="$(ubus -s "$rpcd_socket" -S -t 2 list 2>/dev/null)" || objects=
+else
+	objects="$(ubus -S -t 2 list 2>/dev/null)" || objects=
+fi
+
+# Only restart rpcd if procd is reachable on the same bus. A healthy pass
+# or a bus outage breaks the sequence of consecutive rpcd failures.
+if ! printf '%s\n' "$objects" | grep -Fxq service || {
+	printf '%s\n' "$objects" | grep -Fxq session &&
+	printf '%s\n' "$objects" | grep -Fxq uci && {
+		[ ! -f /usr/share/rpcd/ucode/luci ] || printf '%s\n' "$objects" | grep -Fxq luci
+	}
+}; then
+	[ "$failures" -eq 0 ] || printf '0 %s\n' "$last_attempt" > "$rpcd_state"
+	exit 0
+fi
+
+if [ "$failures" -eq 0 ]; then
+	printf '1 %s\n' "$last_attempt" > "$rpcd_state"
+	exit 0
+fi
+
+read -r uptime_seconds _ < /proc/uptime || exit 0
+now="${uptime_seconds%%.*}"
+case "$now" in ''|*[!0-9]*) exit 0 ;; esac
+if [ "$last_attempt" -gt 0 ] && [ "$((now - last_attempt))" -lt 300 ]; then
+	exit 0
+fi
+
+printf '2 %s\n' "$now" > "$rpcd_state" || exit 0
+logger -t omr-schedule-rpcd 'RPC objects missing on two consecutive checks; restarting rpcd'
+if ! "$rpcd_init" restart >/dev/null 2>&1; then
+	logger -t omr-schedule-rpcd 'rpcd restart failed'
+fi
